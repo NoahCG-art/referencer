@@ -105,6 +105,34 @@ PROGRESS_RE = re.compile(r"\[download\]\s+([\d.]+)%")
 DEST_RE = re.compile(r"\[(?:download|Merger)\]\s+(?:Destination:|Merging formats into)\s+\"?(.+?)\"?$")
 
 
+UPDATE_CMD = '"%s" -m pip install -U yt-dlp' % sys.executable
+
+# yt-dlp の生のエラーは原因が読み取りにくいので、よくある型に説明を付ける。
+FAILURE_HINTS = [
+    (("403", "forbidden", "nsig", "signature", "unable to download video data",
+      "player response", "precondition check failed"),
+     "yt-dlp が古い可能性が高いです。次を実行して更新してください:\n    " + UPDATE_CMD),
+    (("sign in", "login required", "age", "confirm your age", "cookies"),
+     "年齢制限またはログインが必要な動画の可能性があります。"),
+    (("not available in your country", "geo", "region"),
+     "地域制限で再生できない動画の可能性があります。"),
+    (("private video", "members-only", "members only"),
+     "非公開・メンバー限定の動画です。"),
+    (("ffmpeg", "ffprobe"),
+     "ffmpeg が必要です:  winget install --id Gyan.FFmpeg -e"),
+    (("unable to resolve", "getaddrinfo", "connection", "timed out", "tunnel"),
+     "ネットワークに届いていません。回線とプロキシ設定を確認してください。"),
+]
+
+
+def explain_failure(text):
+    low = (text or "").lower()
+    for keys, hint in FAILURE_HINTS:
+        if any(k in low for k in keys):
+            return "\n\n→ " + hint
+    return ""
+
+
 def run_download(job_id, url, cmd):
     """yt-dlp を回し、進捗を JOBS に書き戻す。"""
 
@@ -173,7 +201,8 @@ def run_download(job_id, url, cmd):
     if proc.returncode != 0:
         why = "\n".join(l for l in tail if "ERROR" in l or "error" in l)[:500]
         upd(status="error", progress=0.0,
-            message=why or "ダウンロードに失敗しました（URL と回線を確認してください）")
+            message=(why or "ダウンロードに失敗しました（URL と回線を確認してください）")
+                    + explain_failure(why))
         return
 
     if not final or len(final) < 3:
