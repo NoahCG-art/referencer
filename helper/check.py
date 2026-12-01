@@ -103,8 +103,10 @@ if ff:
 else:
     line(WARN, "ffmpeg", "見つかりません")
     notes.append(
-        "ffmpeg が無くても最低限は動きますが、映像と音声の結合ができず\n"
-        "   画質の選択肢が狭まります。Windows: winget install ffmpeg"
+        "ffmpeg を入れてください:  winget install --id Gyan.FFmpeg -e\n"
+        "   （入れたあと、新しいコマンドプロンプトを開き直す必要があります）\n"
+        "   無い場合: YouTube は映像と音声を結合できず低画質しか取れません。\n"
+        "   また analyze.py は ffmpeg が必須なので動きません。"
     )
 
 fp = shutil.which("ffprobe")
