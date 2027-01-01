@@ -86,7 +86,7 @@ input[type=range]{accent-color:var(--accent);width:110px}
 </style>
 
 <header>
-  <h1>カットボード</h1>
+  <h1>カットボード</h1><span class="hint" id="appver"></span>
   <button class="pri" id="addv">動画を追加</button>
   <div class="set">
     <label>解析方式 <select id="spd"><option value="full" selected>精密（全フレームを高速デコード）</option><option value="key">最速（キーフレームのみ）</option><option value="p8">互換（再生しながら8倍）</option><option value="p4">互換（再生しながら4倍）</option></select></label>
@@ -129,6 +129,9 @@ input[type=range]{accent-color:var(--accent);width:110px}
 
 <script src="https://cdn.jsdelivr.net/npm/mp4box@0.5.2/dist/mp4box.all.min.js"></script>
 <script>
+/* cutboard-helper.py の VERSION と揃えること。片方だけ差し替えると
+   かみ合わない機能が出るので、食い違いは画面で知らせる。 */
+const APP_VER="2027.01.01";
 const $=id=>document.getElementById(id);
 const fmt=t=>{t=Math.floor(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return (h?h+":":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")};
 const player=$("v"),grid=$("grid");
@@ -137,6 +140,7 @@ let F={folders:[]}; try{F=JSON.parse(localStorage.getItem("cutboard.folders.v1")
 const saveF=()=>{try{localStorage.setItem("cutboard.folders.v1",JSON.stringify(F))}catch(e){}};
 try{const s=JSON.parse(localStorage.getItem("cutboard.set")||"{}");if(s.spd)$("spd").value=s.spd;if(s.sens){$("sens").value=s.sens}}catch(e){}
 $("sensv").textContent=$("sens").value;
+$("appver").textContent="版 "+APP_VER;
 $("sens").oninput=()=>{$("sensv").textContent=$("sens").value;saveSet()};$("spd").onchange=saveSet;
 function saveSet(){try{localStorage.setItem("cutboard.set",JSON.stringify({spd:$("spd").value,sens:$("sens").value}))}catch(e){}}
 
@@ -199,7 +203,9 @@ async function pingHelper(){
     helperOk=!!h.ok;
     /* yt-dlp が無くても、取り込み済みの動画の配信・解析・画像保存は使える。
        同期を止めてしまうと一覧が空のままになるので、案内だけ変えて続行する。 */
-    if(!h.ytdlp)setHelper("ng","ヘルパー動作中／yt-dlp 未導入のためURL取り込みだけ使えません");
+    if(h.version&&h.version!==APP_VER)
+      setHelper("ng","版が食い違っています（画面 "+APP_VER+" ／ ヘルパー "+h.version+"）。古い方を差し替えてください");
+    else if(!h.ytdlp)setHelper("ng","ヘルパー動作中／yt-dlp 未導入のためURL取り込みだけ使えません");
     else setHelper("ok","ヘルパー接続済み（yt-dlp "+(h.ytdlp_version||"?")+"）");
     await syncLibrary();
   }catch(e){

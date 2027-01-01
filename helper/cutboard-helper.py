@@ -34,6 +34,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+# cutboard.html の APP_VER と揃える。食い違うと画面に警告が出る。
+VERSION = "2027.01.01"
+
 HOST = "127.0.0.1"
 PORT = 8787
 ROOT = Path(__file__).resolve().parent
@@ -348,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
             cmd = find_ytdlp()
             return self.reply({
                 "ok": True,
-                "version": "1.0",
+                "version": VERSION,
                 "ytdlp": bool(cmd),
                 "ytdlp_version": ytdlp_version(cmd) if cmd else None,
                 "media_dir": str(MEDIA),
@@ -567,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     cmd = find_ytdlp()
-    print("カットボード ローカルヘルパー")
+    print("カットボード ローカルヘルパー  版 %s" % VERSION)
     print("  保存先 : %s" % MEDIA)
     if cmd:
         print("  yt-dlp : %s (%s)" % (" ".join(cmd), ytdlp_version(cmd) or "?"))
