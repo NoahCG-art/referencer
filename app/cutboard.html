@@ -117,8 +117,8 @@ input[type=range]{accent-color:var(--accent);width:110px}
     <div id="top">
       <div id="box"><video id="v" controls preload="metadata" playsinline crossorigin="anonymous"></video>
         <div id="empty"><div id="emptyt">動画を追加すると、カットを自動で見つけてサムネイルにします</div><button class="pri" id="addv2">動画を選ぶ</button></div></div>
-      <div id="bar2"><span id="cur">-</span><span id="msg">Sでこの瞬間を画像保存 ／ , . でコマ送り ／ ←→で前後のカット ／ Spaceで再生・停止</span>
-        <button class="pri" id="snap" hidden>この瞬間を保存</button><button id="stopb" hidden>解析を止める</button><button id="redo" hidden>この動画を再解析</button>
+      <div id="bar2"><span id="cur">-</span><span id="msg">Sで保存 ／ Cでコピー ／ , . でコマ送り ／ ←→で前後のカット ／ Spaceで再生・停止</span>
+        <button class="pri" id="snap" hidden>この瞬間を保存</button><button id="snapc" hidden>コピー</button><button id="stopb" hidden>解析を止める</button><button id="redo" hidden>この動画を再解析</button>
         <button id="expf" hidden>フォルダを画像で書き出し</button><button id="expc" hidden>フォルダをクリップで書き出し</button></div>
     </div>
     <div id="drop">ここに動画ファイルをドラッグしても追加できます</div>
@@ -133,7 +133,7 @@ input[type=range]{accent-color:var(--accent);width:110px}
 <script>
 /* cutboard-helper.py の VERSION と揃えること。片方だけ差し替えると
    かみ合わない機能が出るので、食い違いは画面で知らせる。 */
-const APP_VER="2027.01.01-3";
+const APP_VER="2027.01.01-4";
 const $=id=>document.getElementById(id);
 const fmt=t=>{t=Math.floor(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return (h?h+":":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")};
 const player=$("v"),grid=$("grid");
@@ -429,9 +429,9 @@ async function analyzeFast(v,mode){
 }
 function renderProgress(v){const b=document.querySelector('[data-bar="'+CSS.escape(v.key)+'"]');if(b)b.style.width=Math.round(v.progress*100)+"%";if(v.key===curKey){setMsg("解析中 "+Math.round(v.progress*100)+"%（"+v.cuts.length+"カット）。このタブを表示したままにしてください")}}
 $("stopb").onclick=()=>{const v=videos.get(curKey);if(v&&v.status==="analyzing")v.cancel=true};
-$("snap").onclick=saveMoment;
+$("snap").onclick=saveMoment;$("snapc").onclick=copyMoment;
 /* 映像が載るまで videoWidth が 0 なので、載った時点でボタンを出す */
-player.addEventListener("loadeddata",()=>{$("snap").hidden=!videos.get(curKey)});
+player.addEventListener("loadeddata",()=>{$("snap").hidden=$("snapc").hidden=!videos.get(curKey)});
 $("redo").onclick=()=>{const v=videos.get(curKey);if(!v||!v.url)return;v.cuts=[];v.status="queued";queue.push(v);runQueue();renderAll()};
 
 /* ---------- playback ---------- */
@@ -456,12 +456,12 @@ const itemKey=(v,c)=>v.key+"@"+c.t;
 function inFolders(key){return F.folders.filter(f=>f.items.includes(key))}
 function renderAll(keepScroll){renderRail();buildGrid();const v=videos.get(curKey);$("stopb").hidden=!(v&&v.status==="analyzing");$("redo").hidden=!(v&&v.url&&v.status==="done");
   const curF=view!=="video"&&F.folders.find(x=>x.id===view);
-  $("snap").hidden=!(v&&player.src);
+  $("snap").hidden=$("snapc").hidden=!(v&&player.src);
   $("expf").hidden=$("expc").hidden=!(curF&&list.length);
   if(curF){$("expf").onclick=()=>exportFolder(curF);$("expc").onclick=()=>exportFolderClips(curF);
     setMsg(list.length+"枚表示中"+(folderLost?"／"+folderLost+"枚は元動画が一覧にないため非表示":"")
       +"　サムネにマウスを乗せると「画像」「クリップ」が出ます");return}
-  if(v&&v.status==="done"&&view==="video")setMsg("Sでこの瞬間を画像保存 ／ , . でコマ送り ／ ←→で前後のカット ／ Spaceで再生・停止");
+  if(v&&v.status==="done"&&view==="video")setMsg("Sで保存 ／ Cでコピー ／ , . でコマ送り ／ ←→で前後のカット ／ Spaceで再生・停止");
   if(v&&v.status==="error")setMsg(v.name+": "+v.err,true);
   if(v&&v.status==="queued")setMsg("解析待ちです");
   $("drop").style.display=videos.size?"none":"block"}
@@ -590,6 +590,38 @@ async function saveMoment(){
   }
 }
 
+/* いま見えている絵をクリップボードへ。Discord や Photoshop にそのまま貼れる。
+   クリップボードは JPEG を受け付けないので PNG で渡す。 */
+async function copyMoment(){
+  const v=videos.get(curKey);
+  if(!v||!player.src)return setMsg("先に動画を選んでください",true);
+  if(!player.videoWidth)return setMsg("まだ映像を読み込めていません",true);
+  if(!(navigator.clipboard&&navigator.clipboard.write&&window.ClipboardItem))
+    return setMsg("このブラウザは画像のコピーに対応していません（Chrome / Edge をお使いください）",true);
+  const t=player.currentTime;
+  try{
+    /* toBlob を await してから write を呼ぶと、その間に「ユーザーが操作した直後」
+       という資格が切れて拒否される。ClipboardItem には Promise のまま渡す。 */
+    const png=(async()=>{
+      const c=document.createElement("canvas");
+      c.width=player.videoWidth;c.height=player.videoHeight;
+      c.getContext("2d").drawImage(player,0,0,c.width,c.height);
+      const b=await new Promise(r=>c.toBlob(r,"image/png"));
+      if(!b)throw new Error("画像を作れませんでした");
+      return b;
+    })();
+    await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
+    setMsg("コピーしました： "+t.toFixed(2)+"秒（"+player.videoWidth+"×"+player.videoHeight+"）そのまま貼り付けられます");
+  }catch(e){
+    const m=e.name==="NotAllowedError"
+      ?"ブラウザにコピーを拒否されました（画面をクリックしてからもう一度お試しください）"
+      :e.name==="SecurityError"
+        ?"ブラウザが映像の取り出しを拒否しました（ヘルパーを再起動してみてください）"
+        :(e.message||e);
+    setMsg("コピーできません： "+m,true);
+  }
+}
+
 /* コマ送り。止めてから動かさないと、送った先がすぐ流れてしまう。 */
 function step(dir){
   const v=videos.get(curKey);
@@ -598,7 +630,7 @@ function step(dir){
   const fps=(v.fps&&v.fps>=1&&v.fps<=1000)?v.fps:30;
   const t=Math.max(0,Math.min((v.duration||player.duration||0),player.currentTime+dir/fps));
   player.currentTime=t;
-  setMsg("コマ送り "+t.toFixed(3)+"秒（"+fps.toFixed(2)+"fps）／ Sでこの瞬間を保存");
+  setMsg("コマ送り "+t.toFixed(3)+"秒（"+fps.toFixed(2)+"fps）／ Sで保存 Cでコピー");
 }
 
 async function saveStill(v,c){
@@ -697,7 +729,8 @@ document.addEventListener("keydown",e=>{
   if(e.target.closest("input,textarea,select")||$("modal").style.display==="flex")return;
   if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();const n=Math.max(0,Math.min(list.length-1,(actIdx<0?0:actIdx)+(e.key==="ArrowRight"?1:-1)));if(list[n])jump(list[n].v,list[n].c.t)}
   else if(e.key===" "&&(e.target===document.body||e.target.classList.contains("c"))){e.preventDefault();player.paused?player.play():player.pause()}
-  else if(e.key==="s"||e.key==="S"){e.preventDefault();saveMoment()}
+  else if((e.key==="s"||e.key==="S")&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();saveMoment()}
+  else if((e.key==="c"||e.key==="C")&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();copyMoment()}
   else if(e.key===","||e.key==="."){e.preventDefault();step(e.key===","?-1:1)}
 });
 
