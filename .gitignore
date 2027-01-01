@@ -1,2 +1,5 @@
 helper/media/
 helper/cuts/
+helper/exports/
+__pycache__/
+*.pyc

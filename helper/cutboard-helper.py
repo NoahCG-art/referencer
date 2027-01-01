@@ -32,13 +32,14 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HOST = "127.0.0.1"
 PORT = 8787
 ROOT = Path(__file__).resolve().parent
 MEDIA = ROOT / "media"
 MEDIA.mkdir(exist_ok=True)
+EXPORTS = ROOT / "exports"
 
 # 解析にかけるので、H.264 の mp4 を最優先で取りに行く。
 # WebCodecs + MP4Box の精密解析が効くのは mp4 コンテナのため。
@@ -239,6 +240,45 @@ def run_download(job_id, url, cmd):
     upd(status="done", progress=1.0, message="完了", media=library_entry(path))
 
 
+def media_path(name: str):
+    """media フォルダ内のファイルだけを返す。範囲外は None。"""
+    try:
+        target = (MEDIA / name).resolve()
+    except Exception:
+        return None
+    if MEDIA.resolve() not in target.parents or not target.is_file():
+        return None
+    return target
+
+
+def grab_frame(src: Path, t: float, width: int = 0):
+    """指定時刻のフレームを JPEG で取り出す。width=0 なら元の解像度のまま。
+
+    -ss を -i より前に置くとキーフレームまで高速シークしてから
+    デコードするので、長い動画でも一瞬で返る。
+    """
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return None, "ffmpeg が見つかりません"
+    cmd = [ff, "-v", "error", "-ss", "%.3f" % max(0.0, t), "-i", str(src),
+           "-frames:v", "1"]
+    if width and width > 0:
+        cmd += ["-vf", "scale=%d:-2" % width]
+    cmd += ["-q:v", "2", "-f", "image2", "-c:v", "mjpeg", "-"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        return None, "フレームの取り出しが時間切れになりました"
+    if r.returncode != 0 or not r.stdout:
+        return None, (r.stderr or b"").decode("utf-8", "replace")[:300] or "取り出しに失敗しました"
+    return r.stdout, None
+
+
+def safe_dirname(s):
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", s or "").strip(" .")
+    return (s or "export")[:80]
+
+
 def library_entry(path: Path):
     info = {}
     sc = sidecar_path(path)
@@ -327,6 +367,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/library":
             return self.reply({"items": library()})
 
+        if route == "/frame":
+            return self.serve_frame(parse_qs(urlparse(self.path).query))
+
         if route.startswith("/media/"):
             return self.serve_media(unquote(route[len("/media/"):]))
 
@@ -366,6 +409,44 @@ class Handler(BaseHTTPRequestHandler):
             ).start()
             return self.reply({"job": job_id})
 
+        if route == "/export":
+            """フォルダ分をまとめて書き出す。ブラウザの保存ダイアログを
+               何十回も出さずに済むよう、ヘルパーが直接ファイルへ書く。"""
+            items = payload.get("items") or []
+            if not isinstance(items, list) or not items:
+                return self.reply({"error": "書き出す対象がありません"}, 400)
+            width = int(payload.get("width") or 0)
+            out = EXPORTS / safe_dirname(payload.get("name") or "export")
+            out.mkdir(parents=True, exist_ok=True)
+
+            done, failed = [], []
+            for n, it in enumerate(items[:2000], 1):
+                src = media_path(str(it.get("file") or ""))
+                if not src:
+                    failed.append({"i": n, "why": "動画が見つかりません"})
+                    continue
+                try:
+                    t = float(it.get("t") or 0)
+                except (TypeError, ValueError):
+                    failed.append({"i": n, "why": "時刻が不正です"})
+                    continue
+                data, err = grab_frame(src, t, width)
+                if err:
+                    failed.append({"i": n, "why": err})
+                    continue
+                stem = safe_dirname(it.get("label") or src.stem)[:60]
+                fp = out / ("%03d_%s_%07.2fs.jpg" % (n, stem, t))
+                try:
+                    fp.write_bytes(data)
+                    done.append(fp.name)
+                except Exception as e:
+                    failed.append({"i": n, "why": str(e)})
+
+            return self.reply({
+                "dir": str(out), "saved": len(done),
+                "failed": len(failed), "errors": failed[:5],
+            })
+
         return self.reply({"error": "not found"}, 404)
 
     def do_DELETE(self):
@@ -384,6 +465,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": str(e)}, 500)
             return self.reply({"ok": True})
         return self.reply({"error": "not found"}, 404)
+
+    # ---- frame grab ----
+    def serve_frame(self, q):
+        """元動画の解像度のまま 1 フレームを JPEG で返す。"""
+        name = (q.get("file") or [""])[0]
+        try:
+            t = float((q.get("t") or ["0"])[0])
+            width = int((q.get("w") or ["0"])[0])
+        except ValueError:
+            return self.reply({"error": "t と w は数値で指定してください"}, 400)
+
+        src = media_path(name)
+        if not src:
+            return self.reply({"error": "動画が見つかりません"}, 404)
+
+        data, err = grab_frame(src, t, width)
+        if err:
+            return self.reply({"error": err}, 500)
+
+        self.send_response(200)
+        self.cors()
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     # ---- media with Range ----
     def serve_media(self, name):

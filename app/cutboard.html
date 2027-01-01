@@ -57,7 +57,8 @@ input[type=range]{accent-color:var(--accent);width:110px}
 .c span{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.72);color:#f2b134;padding:1px 6px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .c.act{outline-color:var(--accent)}.c:hover{outline-color:var(--mut)}
 .c .add,.c .rm{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.75);color:#fff;border-color:#777;padding:1px 8px;display:none;font-size:12px}
-.c:hover .add,.c:hover .rm,.c:focus-within .add,.c:focus-within .rm{display:block}
+.c .save{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.75);color:#fff;border-color:#777;padding:1px 8px;display:none;font-size:12px;transform:translateY(28px)}
+.c:hover .add,.c:hover .rm,.c:focus-within .add,.c:focus-within .rm,.c:hover .save,.c:focus-within .save{display:block}
 .c .in{position:absolute;top:4px;left:4px;background:var(--accent);color:var(--accent-fg);border-radius:4px;padding:0 6px;font-size:11px}
 .hint{color:var(--mut);font-size:12px}
 #urlbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
@@ -115,7 +116,8 @@ input[type=range]{accent-color:var(--accent);width:110px}
       <div id="box"><video id="v" controls preload="metadata" playsinline crossorigin="anonymous"></video>
         <div id="empty"><div id="emptyt">動画を追加すると、カットを自動で見つけてサムネイルにします</div><button class="pri" id="addv2">動画を選ぶ</button></div></div>
       <div id="bar2"><span id="cur">-</span><span id="msg">サムネをクリックでその時刻へジャンプ ／ ←→で前後のカット ／ Spaceで再生・停止</span>
-        <button id="stopb" hidden>解析を止める</button><button id="redo" hidden>この動画を再解析</button></div>
+        <button id="stopb" hidden>解析を止める</button><button id="redo" hidden>この動画を再解析</button>
+        <button id="expf" hidden>このフォルダを画像で書き出し</button></div>
     </div>
     <div id="drop">ここに動画ファイルをドラッグしても追加できます</div>
     <div id="grid"></div>
@@ -195,8 +197,10 @@ async function pingHelper(){
   try{
     const h=await hj("/health");
     helperOk=!!h.ok;
-    if(!h.ytdlp){setHelper("ng","ヘルパーは動作中／yt-dlp が未導入です");return}
-    setHelper("ok","ヘルパー接続済み（yt-dlp "+(h.ytdlp_version||"?")+"）");
+    /* yt-dlp が無くても、取り込み済みの動画の配信・解析・画像保存は使える。
+       同期を止めてしまうと一覧が空のままになるので、案内だけ変えて続行する。 */
+    if(!h.ytdlp)setHelper("ng","ヘルパー動作中／yt-dlp 未導入のためURL取り込みだけ使えません");
+    else setHelper("ok","ヘルパー接続済み（yt-dlp "+(h.ytdlp_version||"?")+"）");
     await syncLibrary();
   }catch(e){
     helperOk=false;
@@ -438,6 +442,11 @@ function selectVideo(k,rerender=true){curKey=k;view="video";loadPlayer(videos.ge
 const itemKey=(v,c)=>v.key+"@"+c.t;
 function inFolders(key){return F.folders.filter(f=>f.items.includes(key))}
 function renderAll(keepScroll){renderRail();buildGrid();const v=videos.get(curKey);$("stopb").hidden=!(v&&v.status==="analyzing");$("redo").hidden=!(v&&v.url&&v.status==="done");
+  const curF=view!=="video"&&F.folders.find(x=>x.id===view);
+  $("expf").hidden=!(curF&&list.length);
+  if(curF){$("expf").onclick=()=>exportFolder(curF);
+    setMsg(list.length+"枚表示中"+(folderLost?"／"+folderLost+"枚は元動画が一覧にないため非表示":"")
+      +"　サムネにマウスを乗せると「保存」が出ます");return}
   if(v&&v.status==="done"&&view==="video")setMsg("サムネをクリックでその時刻へジャンプ ／ ←→で前後のカット ／ Spaceで再生・停止");
   if(v&&v.status==="error")setMsg(v.name+": "+v.err,true);
   if(v&&v.status==="queued")setMsg("解析待ちです");
@@ -467,10 +476,24 @@ function renderRail(){
     fl.appendChild(e)});
   if(view!=="video"){const e=document.createElement("div");e.className="item";e.innerHTML='<span>⬅</span><span class="n">動画に戻る</span>';e.onclick=()=>{view="video";renderAll()};fl.prepend(e)}
 }
+let folderLost=0;
 function buildGrid(){
-  let items=[];
+  let items=[];folderLost=0;
   if(view==="video"){const v=videos.get(curKey);if(v)items=v.cuts.map(c=>({v,c}))}
-  else{const f=F.folders.find(x=>x.id===view);if(f)f.items.forEach(k=>{const i=k.lastIndexOf("@"),vk=k.slice(0,i),t=Number(k.slice(i+1)),v=videos.get(vk);if(!v)return;const c=v.cuts.find(c=>c.t===t);if(c)items.push({v,c})})}
+  else{const f=F.folders.find(x=>x.id===view);if(f){let lost=0,healed=false;
+    f.items.forEach((k,idx)=>{
+      const i=k.lastIndexOf("@"),vk=k.slice(0,i),t=Number(k.slice(i+1)),v=videos.get(vk);
+      if(!v){lost++;return}
+      let c=v.cuts.find(c=>c.t===t);
+      /* 再解析すると検出時刻が数十ms ずれ、完全一致では見失う。
+         最寄りのカットに寄せ直し、保存データも直しておく。 */
+      if(!c){let bd=0.4;for(const x of v.cuts){const d=Math.abs(x.t-t);if(d<bd){bd=d;c=x}}
+        if(c){const nk=itemKey(v,c);if(!f.items.includes(nk)){f.items[idx]=nk;healed=true}}}
+      if(c)items.push({v,c});else lost++;
+    });
+    if(healed)saveF();
+    folderLost=lost;
+  }}
   list=items;grid.innerHTML="";
   if(!items.length){const v=videos.get(curKey);grid.innerHTML='<div class="hint" style="grid-column:1/-1;padding:8px 0">'+(view!=="video"?"このフォルダは空です。サムネの「＋フォルダ」か、ドラッグで追加できます。":v&&(v.status==="analyzing"||v.status==="queued")?"解析中です。見つかったカットから順に表示されます。":"表示するカットがありません。")+"</div>"}
   items.forEach((it,i)=>{
@@ -483,7 +506,11 @@ function buildGrid(){
     const b=document.createElement("button");
     if(view==="video"){b.className="add";b.textContent="＋フォルダ";b.onclick=ev=>{ev.stopPropagation();openMenu(ev,itemKey(it.v,it.c))}}
     else{b.className="rm";b.textContent="外す";b.onclick=ev=>{ev.stopPropagation();const f=F.folders.find(x=>x.id===view);f.items=f.items.filter(k=>k!==itemKey(it.v,it.c));saveF();renderAll()}}
-    e.appendChild(b);e.onclick=()=>jump(it.v,it.c.t);e.onkeydown=ev=>{if(ev.key==="Enter")jump(it.v,it.c.t)};
+    e.appendChild(b);
+    const sv=document.createElement("button");sv.className="save";sv.textContent="保存";
+    sv.title="このカットを元動画の解像度で画像保存";
+    sv.onclick=ev=>{ev.stopPropagation();saveStill(it.v,it.c)};
+    e.appendChild(sv);e.onclick=()=>jump(it.v,it.c.t);e.onkeydown=ev=>{if(ev.key==="Enter")jump(it.v,it.c.t)};
     grid.appendChild(e)});
   actIdx=-1;mark();
 }
@@ -494,6 +521,67 @@ function mark(){
   if(a>=0&&grid.children[a]){grid.children[a].classList.add("act");$("cur").textContent=list[a].v.name.replace(/\.[^.]+$/,"")+"  #"+(list[a].v.cuts.indexOf(list[a].c)+1)+"  "+fmt(list[a].c.t)}
 }
 setInterval(mark,250);player.addEventListener("timeupdate",mark);
+
+/* ---------- saving stills ----------
+   グリッドのサムネは 320x180 しかない。保存するときは元動画から取り直す。
+   ヘルパーがある動画は ffmpeg に任せ、手元のファイルは canvas で抜く。 */
+function dl(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),20000)}
+const stillName=(v,c)=>(v.name.replace(/\.[^.]+$/,"")+"_#"+(v.cuts.indexOf(c)+1)+"_"+c.t.toFixed(2)+"s.jpg").replace(/[\\/:*?"<>|]/g,"_");
+
+async function captureLocal(v,t){
+  /* 手元のファイルは元の解像度のまま canvas に描いて取り出す */
+  const el=document.createElement("video");
+  el.muted=true;el.playsInline=true;el.preload="auto";el.crossOrigin="anonymous";
+  el.style.cssText="position:fixed;left:-9999px;width:2px;height:2px";
+  document.body.appendChild(el);el.src=v.url;
+  try{
+    await new Promise((res,rej)=>{el.addEventListener("loadeddata",res,{once:true});
+      el.addEventListener("error",()=>rej(new Error("動画を読み込めません")),{once:true})});
+    await new Promise((res,rej)=>{el.addEventListener("seeked",res,{once:true});
+      el.addEventListener("error",()=>rej(new Error("シークできません")),{once:true});el.currentTime=t});
+    const c=document.createElement("canvas");
+    c.width=el.videoWidth||1280;c.height=el.videoHeight||720;
+    c.getContext("2d").drawImage(el,0,0,c.width,c.height);
+    return await new Promise(r=>c.toBlob(r,"image/jpeg",0.92));
+  }finally{el.removeAttribute("src");el.load();el.remove()}
+}
+
+async function saveStill(v,c){
+  setMsg("画像を取り出しています…");
+  try{
+    let blob;
+    if(v.kind==="helper"&&helperOk&&v.file){
+      const r=await fetch(HELPER+"/frame?file="+encodeURIComponent(v.file)+"&t="+c.t);
+      if(!r.ok){let m="取り出しに失敗しました";try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}
+      blob=await r.blob();
+    }else{
+      if(!v.url)throw new Error("動画ファイルが繋がっていません");
+      blob=await captureLocal(v,c.t);
+    }
+    if(!blob)throw new Error("画像を作れませんでした");
+    dl(blob,stillName(v,c));
+    setMsg("保存しました： "+stillName(v,c));
+  }catch(e){setMsg("保存できません： "+(e.message||e),true)}
+}
+
+async function exportFolder(f){
+  const items=list.filter(it=>it.v.kind==="helper"&&it.v.file)
+                  .map(it=>({file:it.v.file,t:it.c.t,
+                             label:it.v.name.replace(/\.[^.]+$/,"")+"_"+(it.v.cuts.indexOf(it.c)+1)}));
+  const skipped=list.length-items.length;
+  if(!helperOk)return setMsg("ヘルパーが起動していないため、まとめ保存は使えません",true);
+  if(!items.length)return setMsg("まとめ保存はURL取り込みした動画のカットが対象です（1枚ずつの保存は手元の動画でもできます）",true);
+  setMsg("書き出しています… "+items.length+"枚");
+  try{
+    const r=await hj("/export",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name:f.name,items})});
+    if(r.error)return setMsg(r.error,true);
+    setMsg(r.saved+"枚を保存しました： "+r.dir
+      +(r.failed?"（"+r.failed+"枚失敗）":"")
+      +(skipped?" ／ 手元ファイルの"+skipped+"枚は対象外":""));
+  }catch(e){setMsg("ヘルパーに接続できません",true)}
+}
 
 /* ---------- folders ---------- */
 function addTo(f,key){if(!key||!f)return;const i=key.lastIndexOf("@");if(!videos.has(key.slice(0,i)))return;if(!f.items.includes(key)){f.items.push(key);saveF()}renderAll()}
