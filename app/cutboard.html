@@ -57,8 +57,10 @@ input[type=range]{accent-color:var(--accent);width:110px}
 .c span{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.72);color:#f2b134;padding:1px 6px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .c.act{outline-color:var(--accent)}.c:hover{outline-color:var(--mut)}
 .c .add,.c .rm{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.75);color:#fff;border-color:#777;padding:1px 8px;display:none;font-size:12px}
-.c .save{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.75);color:#fff;border-color:#777;padding:1px 8px;display:none;font-size:12px;transform:translateY(28px)}
-.c:hover .add,.c:hover .rm,.c:focus-within .add,.c:focus-within .rm,.c:hover .save,.c:focus-within .save{display:block}
+.c .save,.c .clip{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.75);color:#fff;border-color:#777;padding:1px 8px;display:none;font-size:12px}
+.c .save{transform:translateY(27px)}.c .clip{transform:translateY(54px)}
+.c:hover .add,.c:hover .rm,.c:focus-within .add,.c:focus-within .rm,
+.c:hover .save,.c:focus-within .save,.c:hover .clip,.c:focus-within .clip{display:block}
 .c .in{position:absolute;top:4px;left:4px;background:var(--accent);color:var(--accent-fg);border-radius:4px;padding:0 6px;font-size:11px}
 .hint{color:var(--mut);font-size:12px}
 #urlbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
@@ -117,7 +119,7 @@ input[type=range]{accent-color:var(--accent);width:110px}
         <div id="empty"><div id="emptyt">動画を追加すると、カットを自動で見つけてサムネイルにします</div><button class="pri" id="addv2">動画を選ぶ</button></div></div>
       <div id="bar2"><span id="cur">-</span><span id="msg">サムネをクリックでその時刻へジャンプ ／ ←→で前後のカット ／ Spaceで再生・停止</span>
         <button id="stopb" hidden>解析を止める</button><button id="redo" hidden>この動画を再解析</button>
-        <button id="expf" hidden>このフォルダを画像で書き出し</button></div>
+        <button id="expf" hidden>フォルダを画像で書き出し</button><button id="expc" hidden>フォルダをクリップで書き出し</button></div>
     </div>
     <div id="drop">ここに動画ファイルをドラッグしても追加できます</div>
     <div id="grid"></div>
@@ -131,7 +133,7 @@ input[type=range]{accent-color:var(--accent);width:110px}
 <script>
 /* cutboard-helper.py の VERSION と揃えること。片方だけ差し替えると
    かみ合わない機能が出るので、食い違いは画面で知らせる。 */
-const APP_VER="2027.01.01";
+const APP_VER="2027.01.01-2";
 const $=id=>document.getElementById(id);
 const fmt=t=>{t=Math.floor(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return (h?h+":":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")};
 const player=$("v"),grid=$("grid");
@@ -265,6 +267,8 @@ async function pollJobs(){
   for(const j of jobs){
     if(j.status==="done"&&watching.has(j.id)){
       watching.delete(j.id);
+      /* クリップ書き出しのジョブは動画を増やさないので、同期も選択もしない */
+      if(!j.media){setMsg(j.message||"完了しました");continue}
       const fresh=await syncLibrary();
       /* 取り込んだものをそのまま開く。ここを省くと一覧に出るだけで中身が見えない */
       const k=j.media&&j.media.file?"helper:"+j.media.file:fresh;
@@ -272,13 +276,13 @@ async function pollJobs(){
       setTimeout(()=>renderJobs(live.filter(x=>x.id!==j.id)),4000);
     }
   }
-  if(jobs.some(j=>["queued","starting","downloading","merging"].includes(j.status)))jobTimer=setTimeout(pollJobs,900);
+  if(jobs.some(j=>["queued","starting","downloading","merging","working"].includes(j.status)))jobTimer=setTimeout(pollJobs,900);
 }
 function renderJobs(jobs){
   const box=$("jobs");box.innerHTML="";
   jobs.forEach(j=>{
     const e=document.createElement("div");e.className="job"+(j.status==="error"?" err":"");
-    const lbl={queued:"待機中",starting:"準備中",downloading:"ダウンロード中",merging:"結合中",done:"取り込み完了",error:"失敗"}[j.status]||j.status;
+    const lbl={queued:"待機中",starting:"準備中",downloading:"ダウンロード中",merging:"結合中",working:"書き出し中",done:"完了",error:"失敗"}[j.status]||j.status;
     e.innerHTML='<div class="jt"><b></b><span class="jp"></span></div><div class="bar"><i></i></div><div class="jm hint"></div>';
     e.querySelector("b").textContent=lbl+"： "+j.url;
     e.querySelector(".jp").textContent=j.status==="downloading"?Math.round(j.progress*100)+"%":"";
@@ -449,10 +453,10 @@ const itemKey=(v,c)=>v.key+"@"+c.t;
 function inFolders(key){return F.folders.filter(f=>f.items.includes(key))}
 function renderAll(keepScroll){renderRail();buildGrid();const v=videos.get(curKey);$("stopb").hidden=!(v&&v.status==="analyzing");$("redo").hidden=!(v&&v.url&&v.status==="done");
   const curF=view!=="video"&&F.folders.find(x=>x.id===view);
-  $("expf").hidden=!(curF&&list.length);
-  if(curF){$("expf").onclick=()=>exportFolder(curF);
+  $("expf").hidden=$("expc").hidden=!(curF&&list.length);
+  if(curF){$("expf").onclick=()=>exportFolder(curF);$("expc").onclick=()=>exportFolderClips(curF);
     setMsg(list.length+"枚表示中"+(folderLost?"／"+folderLost+"枚は元動画が一覧にないため非表示":"")
-      +"　サムネにマウスを乗せると「保存」が出ます");return}
+      +"　サムネにマウスを乗せると「画像」「クリップ」が出ます");return}
   if(v&&v.status==="done"&&view==="video")setMsg("サムネをクリックでその時刻へジャンプ ／ ←→で前後のカット ／ Spaceで再生・停止");
   if(v&&v.status==="error")setMsg(v.name+": "+v.err,true);
   if(v&&v.status==="queued")setMsg("解析待ちです");
@@ -513,10 +517,14 @@ function buildGrid(){
     if(view==="video"){b.className="add";b.textContent="＋フォルダ";b.onclick=ev=>{ev.stopPropagation();openMenu(ev,itemKey(it.v,it.c))}}
     else{b.className="rm";b.textContent="外す";b.onclick=ev=>{ev.stopPropagation();const f=F.folders.find(x=>x.id===view);f.items=f.items.filter(k=>k!==itemKey(it.v,it.c));saveF();renderAll()}}
     e.appendChild(b);
-    const sv=document.createElement("button");sv.className="save";sv.textContent="保存";
+    const sv=document.createElement("button");sv.className="save";sv.textContent="画像";
     sv.title="このカットを元動画の解像度で画像保存";
     sv.onclick=ev=>{ev.stopPropagation();saveStill(it.v,it.c)};
-    e.appendChild(sv);e.onclick=()=>jump(it.v,it.c.t);e.onkeydown=ev=>{if(ev.key==="Enter")jump(it.v,it.c.t)};
+    e.appendChild(sv);
+    const cp=document.createElement("button");cp.className="clip";cp.textContent="クリップ";
+    cp.title="このカットの区間を動画で保存（"+cutDur(it.v,it.c).toFixed(2)+"秒）";
+    cp.onclick=ev=>{ev.stopPropagation();saveClip(it.v,it.c)};
+    e.appendChild(cp);e.onclick=()=>jump(it.v,it.c.t);e.onkeydown=ev=>{if(ev.key==="Enter")jump(it.v,it.c.t)};
     grid.appendChild(e)});
   actIdx=-1;mark();
 }
@@ -569,6 +577,46 @@ async function saveStill(v,c){
     dl(blob,stillName(v,c));
     setMsg("保存しました： "+stillName(v,c));
   }catch(e){setMsg("保存できません： "+(e.message||e),true)}
+}
+
+/* カットの尺 = 次のカットまで。最後のカットは動画の終わりまで。 */
+function cutDur(v,c){
+  const i=v.cuts.indexOf(c);
+  const end=(i>=0&&i+1<v.cuts.length)?v.cuts[i+1].t:(v.duration||0);
+  const d=end-c.t;
+  return d>0.02?d:0.5;
+}
+const clipName=(v,c)=>(v.name.replace(/\.[^.]+$/,"")+"_#"+(v.cuts.indexOf(c)+1)+"_"+c.t.toFixed(2)+"s.mp4").replace(/[\\/:*?"<>|]/g,"_");
+
+async function saveClip(v,c){
+  if(v.kind!=="helper"||!v.file)
+    return setMsg("クリップ保存はURL取り込みした動画が対象です（手元のファイルは画像保存のみ）",true);
+  if(!helperOk)return setMsg("ヘルパーが起動していません",true);
+  const d=cutDur(v,c);
+  setMsg("クリップを切り出しています… "+d.toFixed(2)+"秒ぶん");
+  try{
+    const r=await fetch(HELPER+"/clip?file="+encodeURIComponent(v.file)+"&t="+c.t+"&d="+d.toFixed(3));
+    if(!r.ok){let m="切り出しに失敗しました";try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}
+    dl(await r.blob(),clipName(v,c));
+    setMsg("保存しました： "+clipName(v,c));
+  }catch(e){setMsg("保存できません： "+(e.message||e),true)}
+}
+
+async function exportFolderClips(f){
+  const items=list.filter(it=>it.v.kind==="helper"&&it.v.file)
+    .map(it=>({file:it.v.file,t:it.c.t,dur:cutDur(it.v,it.c),
+               label:it.v.name.replace(/\.[^.]+$/,"")+"_"+(it.v.cuts.indexOf(it.c)+1)}));
+  const skipped=list.length-items.length;
+  if(!helperOk)return setMsg("ヘルパーが起動していません",true);
+  if(!items.length)return setMsg("クリップ書き出しはURL取り込みした動画のカットが対象です",true);
+  try{
+    const r=await hj("/export_clips",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name:f.name,items})});
+    if(r.error)return setMsg(r.error,true);
+    watching.add(r.job);
+    setMsg(items.length+"本のクリップを書き出しています…"+(skipped?"（手元ファイルの"+skipped+"枚は対象外）":""));
+    pollJobs();
+  }catch(e){setMsg("ヘルパーに接続できません",true)}
 }
 
 async function exportFolder(f){

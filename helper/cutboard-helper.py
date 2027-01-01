@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # cutboard.html の APP_VER と揃える。食い違うと画面に警告が出る。
-VERSION = "2027.01.01"
+VERSION = "2027.01.01-2"
 
 HOST = "127.0.0.1"
 PORT = 8787
@@ -277,9 +277,123 @@ def grab_frame(src: Path, t: float, width: int = 0):
     return r.stdout, None
 
 
+_FPS_CACHE = {}
+
+
+def probe_fps(src: Path):
+    """クリップの切り出し位置をフレーム幅で補正するために使う。"""
+    key = str(src)
+    if key in _FPS_CACHE:
+        return _FPS_CACHE[key]
+    fps = 0.0
+    ffp = shutil.which("ffprobe")
+    if ffp:
+        try:
+            r = subprocess.run(
+                [ffp, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0", str(src)],
+                capture_output=True, text=True, timeout=30)
+            a, _, b = (r.stdout or "").strip().partition("/")
+            if a and b and float(b):
+                fps = float(a) / float(b)
+        except Exception:
+            fps = 0.0
+    fps = fps if 1 <= fps <= 1000 else 30.0
+    _FPS_CACHE[key] = fps
+    return fps
+
+
+def make_clip(src: Path, t: float, dur: float, pad: float = 0.0, audio: bool = True):
+    """カットの区間を mp4 で切り出す。
+
+    -c copy はキーフレーム境界でしか切れず、実測で尺が 2.0s 指定に対し
+    2.21s になった（次のカットが 0.2 秒混入する）。観察用途では使えないので
+    常に再エンコードする。
+
+    また ffmpeg の -ss は指定時刻の「手前」のフレームを拾うため、カット頭を
+    そのまま渡すと前のカットの最終フレームが 1 コマ入る。フレーム幅の 0.4 だけ
+    内側にずらして回避する。
+    """
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return None, "ffmpeg が見つかりません"
+    fps = probe_fps(src)
+    fr = 1.0 / fps
+
+    start = max(0.0, t - max(0.0, pad) + 0.4 * fr)
+    length = dur + 2 * max(0.0, pad) - 0.8 * fr
+    length = max(length, 1.5 * fr)
+    if length > 600:
+        return None, "区間が長すぎます（10分まで）"
+
+    tmp = EXPORTS / ("_tmp_%s.mp4" % uuid.uuid4().hex[:10])
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ff, "-v", "error", "-y", "-ss", "%.4f" % start, "-i", str(src),
+           "-t", "%.4f" % length,
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+           "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    cmd += (["-c:a", "aac", "-b:a", "192k"] if audio else ["-an"])
+    cmd += [str(tmp)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=600)
+        if r.returncode != 0 or not tmp.exists():
+            return None, (r.stderr or b"").decode("utf-8", "replace")[:300] or "切り出しに失敗しました"
+        return tmp.read_bytes(), None
+    except subprocess.TimeoutExpired:
+        return None, "切り出しが時間切れになりました"
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
 def safe_dirname(s):
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", s or "").strip(" .")
     return (s or "export")[:80]
+
+
+def run_clip_export(job_id, name, items, pad, audio):
+    def upd(**kw):
+        with JOBS_LOCK:
+            JOBS[job_id].update(kw)
+
+    out = EXPORTS / (safe_dirname(name) + "_clips")
+    out.mkdir(parents=True, exist_ok=True)
+    total = min(len(items), 500)
+    done, failed = 0, []
+
+    for n, it in enumerate(items[:total], 1):
+        upd(status="working", progress=(n - 1) / total,
+            message="%d / %d 本目を切り出し中" % (n, total))
+        src = media_path(str(it.get("file") or ""))
+        if not src:
+            failed.append("%d: 動画が見つかりません" % n)
+            continue
+        try:
+            t = float(it.get("t") or 0)
+            d = float(it.get("dur") or 0)
+        except (TypeError, ValueError):
+            failed.append("%d: 時刻が不正です" % n)
+            continue
+        if d <= 0:
+            failed.append("%d: 区間の長さが不正です" % n)
+            continue
+        data, err = make_clip(src, t, d, pad, audio)
+        if err:
+            failed.append("%d: %s" % (n, err[:80]))
+            continue
+        stem = safe_dirname(it.get("label") or src.stem)[:60]
+        try:
+            (out / ("%03d_%s_%07.2fs.mp4" % (n, stem, t))).write_bytes(data)
+            done += 1
+        except Exception as e:
+            failed.append("%d: %s" % (n, e))
+
+    msg = "%d本を保存しました： %s" % (done, out)
+    if failed:
+        msg += "（%d本失敗）\n" % len(failed) + "\n".join(failed[:3])
+    upd(status="done" if done else "error", progress=1.0, message=msg, dir=str(out))
 
 
 def library_entry(path: Path):
@@ -373,6 +487,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/frame":
             return self.serve_frame(parse_qs(urlparse(self.path).query))
 
+        if route == "/clip":
+            return self.serve_clip(parse_qs(urlparse(self.path).query))
+
         if route.startswith("/media/"):
             return self.serve_media(unquote(route[len("/media/"):]))
 
@@ -410,6 +527,26 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(
                 target=run_download, args=(job_id, url, cmd), daemon=True
             ).start()
+            return self.reply({"job": job_id})
+
+        if route == "/export_clips":
+            """再エンコードするので時間がかかる。ダウンロードと同じジョブ機構に乗せ、
+               画面に進捗を出す。"""
+            items = payload.get("items") or []
+            if not isinstance(items, list) or not items:
+                return self.reply({"error": "書き出す対象がありません"}, 400)
+            name = payload.get("name") or "export"
+            pad = float(payload.get("pad") or 0)
+            audio = payload.get("audio") is not False
+
+            job_id = uuid.uuid4().hex[:12]
+            with JOBS_LOCK:
+                JOBS[job_id] = {
+                    "id": job_id, "url": "クリップ書き出し：" + name, "status": "queued",
+                    "progress": 0.0, "message": "待機中", "created": time.time(),
+                }
+            threading.Thread(target=run_clip_export,
+                             args=(job_id, name, items, pad, audio), daemon=True).start()
             return self.reply({"job": job_id})
 
         if route == "/export":
@@ -490,6 +627,38 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.cors()
         self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def serve_clip(self, q):
+        """カットの区間を mp4 で返す。"""
+        name = (q.get("file") or [""])[0]
+        try:
+            t = float((q.get("t") or ["0"])[0])
+            d = float((q.get("d") or ["0"])[0])
+            pad = float((q.get("pad") or ["0"])[0])
+            audio = (q.get("audio") or ["1"])[0] != "0"
+        except ValueError:
+            return self.reply({"error": "t / d / pad は数値で指定してください"}, 400)
+        if d <= 0:
+            return self.reply({"error": "区間の長さが不正です"}, 400)
+
+        src = media_path(name)
+        if not src:
+            return self.reply({"error": "動画が見つかりません"}, 404)
+
+        data, err = make_clip(src, t, d, pad, audio)
+        if err:
+            return self.reply({"error": err}, 500)
+
+        self.send_response(200)
+        self.cors()
+        self.send_header("Content-Type", "video/mp4")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
