@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # cutboard.html の APP_VER と揃える。食い違うと画面に警告が出る。
-VERSION = "2027.01.01-2"
+VERSION = "2027.01.01-3"
 
 HOST = "127.0.0.1"
 PORT = 8787
@@ -409,6 +409,8 @@ def library_entry(path: Path):
         "id": info.get("id") or path.stem,
         "title": info.get("title") or path.stem,
         "file": path.name,
+        # コマ送りの刻み幅に使う。probe_fps は結果を覚えるので毎回は測らない。
+        "fps": round(probe_fps(path), 4),
         "url": "http://%s:%d/media/%s" % (HOST, PORT, quote(path.name)),
         "size": st.st_size,
         "duration": info.get("duration") or 0,
